@@ -16,6 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 full = ["scipy>=1.10"]
+gnn = ["torch>=2.0", "torch-geometric>=2.5", "torch-frame>=0.2"]
+relbench = ["relbench>=0.1", "torch>=2.0", "torch-geometric>=2.5", "torch-frame>=0.2"]
 dev = ["pytest>=7.0", "ruff>=0.1"]
 
 [tool.setuptools.packages.find]

@@ -41,6 +41,7 @@ class PulseEngine:
 
         self._validate()
         self._prepare()
+        self._gnn_model = None  # trained GNN, populated by train_gnn()
 
     # ------------------------------------------------------------------
     # Data loading
@@ -114,7 +115,12 @@ class PulseEngine:
         """
         return profile_competitors(self._changes, self.competitors)
 
-    def forecast(self, horizon: int = 14, sku_id: Optional[str] = None) -> pd.DataFrame:
+    def forecast(
+        self,
+        horizon: int = 14,
+        sku_id: Optional[str] = None,
+        backend: str = "simple",
+    ) -> pd.DataFrame:
         """Forecast competitor price moves over the next `horizon` days.
 
         Parameters
@@ -123,13 +129,94 @@ class PulseEngine:
             Number of days to forecast.
         sku_id : str, optional
             Filter to a specific SKU. If None, forecasts all SKUs.
+        backend : str
+            'simple' — trend analysis + historical frequency (default, no dependencies).
+            'gnn'   — Graph Neural Network via PyTorch Geometric (requires train_gnn() first).
 
         Returns
         -------
-        DataFrame with columns: sku_id, competitor, forecast_price,
-        drop_probability, expected_change_pct, confidence.
+        DataFrame with columns: sku_id, drop_probability, and method-specific fields.
         """
+        if backend == "gnn":
+            if self._gnn_model is None:
+                raise RuntimeError(
+                    "GNN model not trained. Call engine.train_gnn() first, "
+                    "or use backend='simple'."
+                )
+            from pricepulse.gnn_forecaster import predict_with_gnn
+            result = predict_with_gnn(
+                self._gnn_model, self.catalog, self.competitors,
+                self.sales, horizon
+            )
+            if sku_id is not None:
+                result = result[result["sku_id"] == sku_id]
+            return result.reset_index(drop=True)
+
         return forecast_moves(self._changes, self.competitors, horizon, sku_id)
+
+    def train_gnn(
+        self,
+        horizon_days: int = 14,
+        drop_threshold: float = 0.05,
+        hidden_dim: int = 64,
+        epochs: int = 50,
+        lr: float = 0.005,
+        verbose: bool = True,
+    ) -> dict:
+        """Train a GNN model for price-drop forecasting.
+
+        Uses PyTorch Geometric to build a heterogeneous temporal graph from your
+        relational data (following the RelBench / Relational Deep Learning approach)
+        and trains a GraphSAGE model to predict competitor price drops.
+
+        Requires: pip install torch torch_geometric
+
+        Parameters
+        ----------
+        horizon_days : int
+            Prediction window in days (default 14).
+        drop_threshold : float
+            Minimum price decrease to count as a "drop" (default 0.05 = 5%).
+        hidden_dim : int
+            GNN hidden dimension.
+        epochs : int
+            Training epochs.
+        lr : float
+            Learning rate.
+        verbose : bool
+            Print training progress.
+
+        Returns
+        -------
+        dict with training metrics. The trained model is stored internally
+        and used automatically when you call forecast(backend='gnn').
+
+        Example
+        -------
+        >>> engine.train_gnn(epochs=50, verbose=True)
+        >>> predictions = engine.forecast(horizon=14, backend='gnn')
+        """
+        from pricepulse.gnn_forecaster import train_gnn_forecaster
+
+        result = train_gnn_forecaster(
+            catalog=self.catalog,
+            competitors=self.competitors,
+            sales=self.sales,
+            horizon_days=horizon_days,
+            drop_threshold=drop_threshold,
+            hidden_dim=hidden_dim,
+            epochs=epochs,
+            lr=lr,
+            verbose=verbose,
+        )
+        self._gnn_model = result
+
+        if verbose:
+            final_acc = result["metrics"]["val_accuracy"][-1]
+            print(f"\n  ✅ GNN trained — val accuracy: {final_acc:.1%}")
+            print(f"  Use engine.forecast(backend='gnn') to generate predictions.\n")
+
+        return result["metrics"]
 
     def simulate(
         self,
